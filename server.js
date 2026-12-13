@@ -99,17 +99,13 @@ const DEFAULT_YX = [
   'www.visa.com.sg:443', 'hk443.018881.xyz:443', 'jp443.018881.xyz:443',
 ];
 function buildNodes(host) {
-  const nodes = [
-    { name: 'FreeNexaNode-XHTTP-stream', server: host, port: 443, transport: 'xhttp-stream' },
-    { name: 'FreeNexaNode-XHTTP', server: host, port: 443, transport: 'xhttp' },
-    { name: 'FreeNexaNode-WS', server: host, port: 443, transport: 'ws' },
-  ];
+  const nodes = [];
   const yxList = (process.env.YX || '').trim()
     ? process.env.YX.split(',').map((s) => s.trim()).filter(Boolean)
     : DEFAULT_YX;
   yxList.forEach((item, i) => {
     const m = item.match(/^(.+?)(?::(\d+))?$/);
-    if (m) { nodes.push({ name: `FreeNexaNode-优选${i + 1}-stream`, server: m[1], port: Number(m[2] || 443), transport: 'xhttp-stream' }); nodes.push({ name: `FreeNexaNode-优选${i + 1}`, server: m[1], port: Number(m[2] || 443), transport: 'xhttp' }); }
+    if (m) nodes.push({ name: `FreeNexaNode-优选${i + 1}`, server: m[1], port: Number(m[2] || 443), transport: 'xhttp' });
   });
   return nodes;
 }
