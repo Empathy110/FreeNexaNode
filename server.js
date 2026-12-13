@@ -11,6 +11,8 @@ const UUID = (process.env.UUID || '').trim();
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const XRAY_PORT = 10000;
 const XHTTP_PORT = 10001;
+const XHTTP_STREAM_PORT = 10002;
+const XHTTP_STREAM_PATH = '/' + UUID + '-xhttp-stream';
 const XHTTP_PATH = '/' + UUID + '-xhttp';
 const XRAY_BIN = process.env.XRAY_BIN || path.join(__dirname, 'xray', 'xray');
 const WS_PATH = '/' + UUID;
@@ -44,6 +46,16 @@ function writeConfig() {
       streamSettings: {
         network: 'xhttp',
         xhttpSettings: { path: XHTTP_PATH, mode: 'packet-up' },
+      },
+      sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], metadataOnly: true },
+    }, {
+      listen: '127.0.0.1',
+      port: XHTTP_STREAM_PORT,
+      protocol: 'vless',
+      settings: { clients: [{ id: UUID }], decryption: 'none' },
+      streamSettings: {
+        network: 'xhttp',
+        xhttpSettings: { path: XHTTP_STREAM_PATH, mode: 'stream-up' },
       },
       sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], metadataOnly: true },
     }],
@@ -88,6 +100,7 @@ const DEFAULT_YX = [
 ];
 function buildNodes(host) {
   const nodes = [
+    { name: 'FreeNexaNode-XHTTP-stream', server: host, port: 443, transport: 'xhttp-stream' },
     { name: 'FreeNexaNode-XHTTP', server: host, port: 443, transport: 'xhttp' },
     { name: 'FreeNexaNode-WS', server: host, port: 443, transport: 'ws' },
   ];
@@ -96,7 +109,7 @@ function buildNodes(host) {
     : DEFAULT_YX;
   yxList.forEach((item, i) => {
     const m = item.match(/^(.+?)(?::(\d+))?$/);
-    if (m) nodes.push({ name: `FreeNexaNode-优选${i + 1}`, server: m[1], port: Number(m[2] || 443), transport: 'xhttp' });
+    if (m) { nodes.push({ name: `FreeNexaNode-优选${i + 1}-stream`, server: m[1], port: Number(m[2] || 443), transport: 'xhttp-stream' }); nodes.push({ name: `FreeNexaNode-优选${i + 1}`, server: m[1], port: Number(m[2] || 443), transport: 'xhttp' }); }
   });
   return nodes;
 }
@@ -104,9 +117,9 @@ function buildNodes(host) {
 function vlessLink(node, host) {
   const params = new URLSearchParams({
     encryption: 'none', security: 'tls', sni: host, fp: 'chrome',
-    type: node.transport, host,
-    path: node.transport === 'xhttp' ? XHTTP_PATH : `${WS_PATH}?ed=${EARLY_DATA}`,
-    ...(node.transport === 'xhttp' ? { mode: 'packet-up' } : {}),
+    type: node.transport.startsWith('xhttp') ? 'xhttp' : node.transport, host,
+    path: node.transport === 'xhttp-stream' ? XHTTP_STREAM_PATH : node.transport === 'xhttp' ? XHTTP_PATH : `${WS_PATH}?ed=${EARLY_DATA}`,
+    ...(node.transport === 'xhttp' ? { mode: 'packet-up' } : node.transport === 'xhttp-stream' ? { mode: 'stream-up' } : {}),
   });
   const server = net.isIPv6(node.server) ? `[${node.server}]` : node.server;
   return `vless://${UUID}@${server}:${node.port}?${params.toString()}#${encodeURIComponent(node.name)}`;
@@ -116,9 +129,9 @@ function clashConfig(nodes, host) {
   const j = JSON.stringify;
   const proxies = nodes.map((n) => `  - ${j({
     name: n.name, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
-    tls: true, servername: host, 'client-fingerprint': 'chrome', network: n.transport,
-    ...(n.transport === 'xhttp'
-      ? { 'xhttp-opts': { path: XHTTP_PATH, host, mode: 'packet-up' } }
+    tls: true, servername: host, 'client-fingerprint': 'chrome', network: n.transport.startsWith('xhttp') ? 'xhttp' : n.transport,
+    ...(n.transport.startsWith('xhttp')
+      ? { 'xhttp-opts': { path: n.transport === 'xhttp-stream' ? XHTTP_STREAM_PATH : XHTTP_PATH, host, mode: n.transport === 'xhttp-stream' ? 'stream-up' : 'packet-up' } }
       : { 'ws-opts': { path: WS_PATH, headers: { Host: host }, 'max-early-data': EARLY_DATA, 'early-data-header-name': 'Sec-WebSocket-Protocol' } }),
   })}`).join('\n');
   const names = nodes.map((n) => j(n.name)).join(', ');
@@ -152,8 +165,8 @@ function singboxConfig(allNodes, host) {
   const outbounds = nodes.map((n) => ({
     type: 'vless', tag: n.name, server: n.server, server_port: n.port, uuid: UUID,
     tls: { enabled: true, server_name: host, utls: { enabled: true, fingerprint: 'chrome' } },
-    transport: n.transport === 'xhttp'
-      ? { type: 'xhttp', path: XHTTP_PATH, host, mode: 'packet-up' }
+    transport: n.transport.startsWith('xhttp')
+      ? { type: 'xhttp', path: n.transport === 'xhttp-stream' ? XHTTP_STREAM_PATH : XHTTP_PATH, host, mode: n.transport === 'xhttp-stream' ? 'stream-up' : 'packet-up' }
       : { type: 'ws', path: WS_PATH, headers: { Host: host }, max_early_data: EARLY_DATA, early_data_header_name: 'Sec-WebSocket-Protocol' },
   }));
   const tags = nodes.map((n) => n.name);
@@ -238,9 +251,9 @@ const server = http.createServer((req, res) => {
       `订阅里共 ${buildNodes(host).length} 个节点。`,
     ].join('\n'));
   }
-  if (url.pathname.startsWith(XHTTP_PATH)) {
+  if (url.pathname.startsWith(XHTTP_STREAM_PATH) || url.pathname.startsWith(XHTTP_PATH)) {
     const upstream = http.request({
-      host: '127.0.0.1', port: XHTTP_PORT, method: req.method, path: req.url, agent: upstreamAgent,
+      host: '127.0.0.1', port: url.pathname.startsWith(XHTTP_STREAM_PATH) ? XHTTP_STREAM_PORT : XHTTP_PORT, method: req.method, path: req.url, agent: upstreamAgent,
       headers: { ...req.headers, host: req.headers.host },
     }, (up) => {
       res.writeHead(up.statusCode, up.headers);
